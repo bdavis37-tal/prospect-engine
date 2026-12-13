@@ -2,10 +2,10 @@ import { describe, expect, it } from "vitest";
 
 // Import demo data fixtures
 import permianInput from "./data/demos/permian/demo_input.json";
-import permianResults from "./data/demos/permian/demo_results.json";
+import permianResults from "./data/demos/permian/analysis.json";
 import permianScene from "./data/demos/permian/demo_3d_scene.json";
 import gomInput from "./data/demos/gom/demo_input.json";
-import gomResults from "./data/demos/gom/demo_results.json";
+import gomResults from "./data/demos/gom/analysis.json";
 import gomScene from "./data/demos/gom/demo_3d_scene.json";
 
 describe("Permian demo fixtures", () => {
@@ -32,7 +32,11 @@ describe("Permian demo fixtures", () => {
 
   it("results cover all prospects", () => {
     const inputIds = new Set(permianInput.prospects.map((p) => p.prospect_id));
-    const resultIds = new Set(permianResults.prospect_results.map((r) => r.prospect_id));
+    const resultIds = new Set(
+      permianResults.scenario_comparison.scenario_results[0].prospect_results.map(
+        (r) => r.prospect_id,
+      ),
+    );
     expect(resultIds).toEqual(inputIds);
   });
 
@@ -60,7 +64,11 @@ describe("GOM demo fixtures", () => {
 
   it("results cover all prospects", () => {
     const inputIds = new Set(gomInput.prospects.map((p) => p.prospect_id));
-    const resultIds = new Set(gomResults.prospect_results.map((r) => r.prospect_id));
+    const resultIds = new Set(
+      gomResults.scenario_comparison.scenario_results[0].prospect_results.map(
+        (r) => r.prospect_id,
+      ),
+    );
     expect(resultIds).toEqual(inputIds);
   });
 
@@ -79,7 +87,8 @@ describe("GOM demo fixtures", () => {
 
 describe("demo data consistency", () => {
   it("all permian simulation results have expected fields", () => {
-    for (const pr of permianResults.prospect_results) {
+    for (const pr of permianResults.scenario_comparison.scenario_results[0]
+      .prospect_results) {
       expect(pr.simulation).toHaveProperty("expected_npv");
       expect(pr.simulation).toHaveProperty("probability_positive_npv");
       expect(pr.simulation).toHaveProperty("capital_at_risk");
@@ -89,7 +98,8 @@ describe("demo data consistency", () => {
   });
 
   it("all decision comparisons have 4 options", () => {
-    for (const pr of permianResults.prospect_results) {
+    for (const pr of permianResults.scenario_comparison.scenario_results[0]
+      .prospect_results) {
       const options = Object.keys(pr.decision_comparison.options);
       expect(options).toContain("drill");
       expect(options).toContain("farm_out");
@@ -100,10 +110,14 @@ describe("demo data consistency", () => {
 
   it("efficient frontiers are non-empty", () => {
     for (const sr of permianResults.scenario_comparison.scenario_results) {
-      expect(sr.optimization_result.efficient_frontier.length).toBeGreaterThan(0);
+      expect(sr.optimization_result.efficient_frontier.length).toBeGreaterThan(
+        0,
+      );
     }
     for (const sr of gomResults.scenario_comparison.scenario_results) {
-      expect(sr.optimization_result.efficient_frontier.length).toBeGreaterThan(0);
+      expect(sr.optimization_result.efficient_frontier.length).toBeGreaterThan(
+        0,
+      );
     }
   });
 });

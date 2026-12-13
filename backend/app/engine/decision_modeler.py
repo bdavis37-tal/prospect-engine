@@ -1,7 +1,7 @@
 from __future__ import annotations
 import numpy as np
 from app.engine.models import CommodityPriceScenario, DecisionComparison, DecisionMetrics, DecisionOption, DecisionType, Prospect
-from app.engine.monte_carlo import run_simulation
+from app.engine.monte_carlo import run_simulation, simulate_draws
 
 DEFAULT_FARMOUT_RETAINED_WI = 0.50
 DEFAULT_FARMOUT_CARRY = 0.60
@@ -26,24 +26,23 @@ def simulate_decisions(prospect: Prospect, scenarios: list[CommodityPriceScenari
         return default if value is None else value
 
     drill = run_simulation(prospect, scenarios, n_iterations, discount_rate, random_seed, price_seed)
-    farm_prospect = prospect.model_copy(deep=True)
     retained = option('retained_working_interest', DEFAULT_FARMOUT_RETAINED_WI)
-    farm_prospect.working_interest *= retained
-    farm_prospect.net_revenue_interest = float(prospect.net_revenue_interest) * retained
-    carry = option('partner_carry_pct', DEFAULT_FARMOUT_CARRY)
-    for cost in [farm_prospect.well_cost, farm_prospect.completion_cost]:
-        cost.low *= 1 - carry
-        cost.base *= 1 - carry
-        cost.high *= 1 - carry
-    farm = run_simulation(farm_prospect, scenarios, n_iterations, discount_rate, random_seed, price_seed)
+    farm_prospect = prospect.model_copy(update={
+        'working_interest': prospect.working_interest * retained,
+        'net_revenue_interest': float(prospect.net_revenue_interest) * retained,
+    })
+    farm_npvs, farm_capital, _ = simulate_draws(
+        farm_prospect, scenarios[0], n_iterations, discount_rate, random_seed, price_seed,
+        partner_carry_pct=option('partner_carry_pct', DEFAULT_FARMOUT_CARRY),
+    )
     sale = option('expected_sale_price', drill.capital_at_risk * DEFAULT_DIVEST_CAPITAL_MULTIPLE)
     closing = option('probability_of_closing', DEFAULT_DIVEST_PROB)
     rng = np.random.default_rng(np.random.SeedSequence([random_seed, 812]))
     divest = (rng.random(n_iterations) < closing) * sale - DEFAULT_DIVEST_TRANSACTION_COST
     hold = option('holding_cost_per_year', DEFAULT_DEFER_COST_EXPIRING if prospect.lease_expiry_years is not None and prospect.lease_expiry_years < 1.5 else DEFAULT_DEFER_COST)
-    samples = {DecisionType.DRILL: np.array(drill.sample_npvs), DecisionType.FARM_OUT: np.array(farm.sample_npvs),
+    samples = {DecisionType.DRILL: np.array(drill.sample_npvs), DecisionType.FARM_OUT: farm_npvs,
                DecisionType.DIVEST: divest, DecisionType.DEFER: np.full(n_iterations, -hold / (1 + discount_rate))}
-    capital = {DecisionType.DRILL: drill.capital_at_risk, DecisionType.FARM_OUT: farm.capital_at_risk,
+    capital = {DecisionType.DRILL: drill.capital_at_risk, DecisionType.FARM_OUT: float(np.mean(farm_capital)),
                DecisionType.DIVEST: DEFAULT_DIVEST_TRANSACTION_COST, DecisionType.DEFER: hold}
     options = {d: DecisionMetrics(decision_type=d, expected_npv=float(np.mean(values)), capital_required=capital[d],
                                  probability_positive_npv=float(np.mean(values > 0)),

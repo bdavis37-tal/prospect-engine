@@ -40,13 +40,11 @@ def calculate_production_profile(params: DeclineParameters) -> list[AnnualProduc
     di = params.initial_decline_rate
     b = params.b_factor
     dt = 1.0 / 12.0
-    rates: list[float] = []
     switch_t = 0.0
 
     if b > 0:
         t = dt
         while t <= params.well_life_years:
-            q = _rate_hyperbolic(qi, di, b, t)
             inst_decline = di / (1 + b * di * t)
             if inst_decline <= params.terminal_decline_rate:
                 switch_t = t
@@ -66,7 +64,6 @@ def calculate_production_profile(params: DeclineParameters) -> list[AnnualProduc
             else:
                 q = _rate_hyperbolic(qi, di, b, t)
             vol += q * 365.25 * dt
-        rates.append(vol)
         profile.append(AnnualProduction(year=year, volume=vol))
     return profile
 

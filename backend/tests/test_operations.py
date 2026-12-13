@@ -55,6 +55,8 @@ def test_backup_restore_preserves_rows_and_refuses_overwrite(tmp_path,monkeypatc
     backup=tmp_path/"backup.sqlite3"; restored=tmp_path/"restored.sqlite3"
     assert copy_database(original,backup)=={"portfolios":1,"jobs":0,"audit_events":1}
     assert copy_database(backup,restored)=={"portfolios":1,"jobs":0,"audit_events":1}
+    # Windows disallows removing a backup still held open by either connection.
+    backup.unlink()
     with pytest.raises(ValueError,match="new file"): copy_database(original,restored)
     monkeypatch.setenv("DATABASE_PATH",str(restored))
     with connection() as db: assert db.execute("SELECT revision FROM portfolios").fetchone()[0]==3

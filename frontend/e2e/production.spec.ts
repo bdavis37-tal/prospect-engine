@@ -32,6 +32,8 @@ test('compiled styles, accessible allocation and responsive detail',async({page}
 });
 
 test('real analysis, immutable result, reload, stale state, export and invalid constraints',async({page})=>{
+ // Two sequential worker runs each have a 90-second limit, plus navigation and export.
+ test.setTimeout(210_000);
  await page.goto('/');
  await page.getByRole('button',{name:'New portfolio',exact:true}).click();
  await page.getByLabel('Portfolio name',{exact:true}).fill('Permian Delaware Capital Plan');

@@ -1,7 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type {
   AnalysisResult,
-  DecisionType,
   FrontierPoint,
   JobRecord,
   PortfolioInput,
@@ -22,14 +21,18 @@ import { editableInput, type Draft } from "./drafts";
 import { namedPortfolioInput } from "./portfolioNames";
 import { ErrorBoundary } from "react-error-boundary";
 import { Drawer } from "./shared";
-import { PortfolioSettings, ProspectEditor } from "./Editors";
+import {
+  PortfolioSettings,
+  ProspectEditor,
+  RequiredDecision,
+  requiredDecision,
+} from "./Editors";
 import {
   Decision,
   Frontier,
   Metrics,
   ProspectEvidence,
   ScenarioComparison,
-  SpatialView,
 } from "./Results";
 import { csvTemplate, exportAllocation, importProspects } from "./importExport";
 import { DECISION_LABELS } from "../lib/constants";
@@ -37,6 +40,8 @@ import { AllocationComparison } from "./AllocationComparison";
 import { PriceEditor } from "./PriceEditor";
 import "./workbench.css";
 
+import type { Plan } from "./Development";
+const Development = lazy(() => import("./Development"));
 const Subsurface = lazy(() => import("./Subsurface"));
 type View =
   | "overview"
@@ -46,18 +51,19 @@ type View =
   | "reports"
   | "locations";
 const views: View[] = [
+  "locations",
   "overview",
   "prospects",
   "allocation",
   "scenarios",
   "reports",
-  "locations",
 ];
 const active = (job: JobRecord | null) =>
   !!job && ["queued", "running", "cancelling"].includes(job.status);
 const fingerprint = (input: PortfolioInput) => JSON.stringify(input);
 
 export default function Workbench() {
+  const [plan, setPlan] = useState<Plan | null>(null);
   const draftId = useRef<string>(crypto.randomUUID());
   const workspaceEpoch = useRef(0);
   const pendingRun = useRef<{ fingerprint: string; key: string } | null>(null);
@@ -110,6 +116,8 @@ export default function Workbench() {
   };
   const navigate = (v: View) => {
     setView(v);
+    setQuery("");
+    window.scrollTo(0, 0);
     const params = new URLSearchParams();
     params.set("view", v);
     if (runId) params.set("run", runId);
@@ -122,7 +130,15 @@ export default function Workbench() {
     );
     setSelectedPoint(null);
     setRunId(id);
+    setBaseline(null);
+    setBaselineId("");
     setView("allocation");
+    const params = new URLSearchParams({ view: "allocation" });
+    if (id) params.set("run", id);
+    history.replaceState(null, "", "#" + params);
+    setDecisionFilter("all");
+    setQuery("");
+    window.scrollTo(0, 0);
   };
   function switchPortfolio(
     next: PortfolioInput | null,
@@ -131,11 +147,14 @@ export default function Workbench() {
   ) {
     workspaceEpoch.current++;
     draftId.current = id;
+    setPlan(null);
     pendingRun.current = null;
     setInput(next);
+    window.scrollTo(0, 0);
     setSaved(record);
     setAnalysis(null);
     setSample(null);
+    setSpatial3d(false);
     setJob(null);
     setJobs([]);
     setRunId(null);
@@ -149,12 +168,18 @@ export default function Workbench() {
     setEditing(false);
     setQuery("");
     setDecisionFilter("all");
+    setSort("npv");
+    setDescending(true);
     setFields([]);
     setError("");
     setNotice("");
     setImportErrors([]);
     setBusy(false);
     setView("prospects");
+    if (!next && user) {
+      // Returning home closes only the active pointer. Recovery copies remain available.
+      localStorage.removeItem(`prospect-draft:${user.workspace_id}`);
+    }
     history.replaceState(
       null,
       "",
@@ -183,6 +208,7 @@ export default function Workbench() {
       if (workspaceEpoch.current !== epoch || j.portfolio_id !== record.id)
         return;
       setJob(j);
+      if (j.status === "failed") setError(j.message);
       if (j.status === "completed") {
         const result = await api.result(j.id);
         if (workspaceEpoch.current === epoch) openResult(result, j.id);
@@ -384,13 +410,17 @@ export default function Workbench() {
   const stale =
     !!analysis && !!input && fingerprint(analysis.input) !== fingerprint(input);
   const dirty =
-    !!input && (!saved || fingerprint(input) !== fingerprint(saved.input));
+    !!input &&
+    (saved
+      ? fingerprint(input) !== fingerprint(saved.input)
+      : !sample || stale);
   const selectedDraft = input?.prospects.find(
     (p) => p.prospect_id === selectedId,
   );
-  const selected =
-    selectedDraft ??
-    analysis?.input.prospects.find((p) => p.prospect_id === selectedId);
+  const resultProspect = analysis?.input.prospects.find(
+    (p) => p.prospect_id === selectedId,
+  );
+  const selected = editing ? selectedDraft : (resultProspect ?? selectedDraft);
   const tableInput = view === "prospects" ? input : (analysis?.input ?? input);
   const selectedEvidence = scenario?.prospect_results.find(
     (p) => p.prospect_id === selectedId,
@@ -403,23 +433,26 @@ export default function Workbench() {
     return tableInput.prospects
       .map((p) => {
         const d =
-          view === "prospects" && stale
-            ? undefined
-            : point?.allocation[p.prospect_id];
-        const r = scenario?.prospect_results.find(
-          (r) => r.prospect_id === p.prospect_id,
-        );
+          view === "allocation" ? point?.allocation[p.prospect_id] : undefined;
+        const r =
+          d &&
+          scenario?.prospect_results.find(
+            (r) => r.prospect_id === p.prospect_id,
+          );
         const option = d ? r?.decision_comparison.options[d] : undefined;
         return { p, d, option };
       })
       .filter(
         (r) =>
-          `${r.p.name} ${r.p.basin}`
+          `${r.p.name} ${r.p.basin} ${friendly(r.p.basin)}`
             .toLowerCase()
             .includes(query.toLowerCase()) &&
-          (decisionFilter === "all" || r.d === decisionFilter),
+          (view === "prospects" ||
+            decisionFilter === "all" ||
+            r.d === decisionFilter),
       )
       .sort((a, b) => {
+        if (view === "prospects") return a.p.name.localeCompare(b.p.name);
         const v =
           sort === "name"
             ? a.p.name.localeCompare(b.p.name)
@@ -438,7 +471,6 @@ export default function Workbench() {
     sort,
     descending,
     view,
-    stale,
   ]);
   const mutate = (value: PortfolioInput) => {
     setInput(value);
@@ -457,6 +489,7 @@ export default function Workbench() {
   const save = async () => {
     if (!input) throw Error("No portfolio selected");
     if (conflict) throw Error("Choose which version to work on before saving.");
+    if (saved && !dirty) return saved;
     const epoch = workspaceEpoch.current;
     let p: PortfolioRecord;
     try {
@@ -487,7 +520,7 @@ export default function Workbench() {
     }
     if (workspaceEpoch.current !== epoch) throw Error("Portfolio switched.");
     setSaved(p);
-    setInput(p.input);
+    setInput((current) => (current === input ? p.input : current));
     setPortfolios((items) => [p, ...items.filter((item) => item.id !== p.id)]);
     setNotice("Portfolio saved.");
     return p;
@@ -510,16 +543,14 @@ export default function Workbench() {
       if (workspaceEpoch.current !== epoch) return;
       pendingRun.current = null;
       setJob(j);
-      setNotice(
-        "Analysis queued. You can continue reviewing the current results.",
-      );
+      setNotice("");
     } catch (e) {
       if (workspaceEpoch.current === epoch) reportError(e);
     } finally {
       if (workspaceEpoch.current === epoch) setBusy(false);
     }
   };
-  const loadDemo = async (id: "permian" | "gom") => {
+  const loadDemo = async (id: "permian" | "gom", map = false) => {
     const epoch = ++workspaceEpoch.current;
     setBusy(true);
     try {
@@ -528,6 +559,10 @@ export default function Workbench() {
       switchPortfolio(structuredClone(r.input));
       openResult(r, null);
       setSample(id);
+      if (map) {
+        setView("locations");
+        history.replaceState(null, "", "#view=locations");
+      }
     } catch (e) {
       if (workspaceEpoch.current === epoch) reportError(e);
     } finally {
@@ -622,7 +657,10 @@ export default function Workbench() {
     if (j.portfolio_id !== saved?.id) return;
     const epoch = workspaceEpoch.current;
     const result = await api.result(j.id);
-    if (workspaceEpoch.current === epoch) openResult(result, j.id);
+    if (workspaceEpoch.current === epoch) {
+      openResult(result, j.id);
+      if (!active(job)) setJob(j);
+    }
   }
   const exportCsv = () => {
     if (!input || !point || !scenario || !analysis) return;
@@ -650,13 +688,14 @@ export default function Workbench() {
     });
   };
   return (
-    <div className="workbench">
+    <div className={input ? "workbench" : "workbench library"}>
       <a className="skip-link" href="#workspace">
         Skip to workspace
       </a>
       <aside className="sidebar">
         <a
           className="brand"
+          aria-label="Prospect Engine"
           href="#"
           onClick={(e) => {
             e.preventDefault();
@@ -680,62 +719,71 @@ export default function Workbench() {
             Prospect<span className="brand-sub">Engine</span>
           </span>
         </a>
-        <div className="sidebar-divider" />
-        <nav aria-label="Workspace navigation">
-          {views.map((v, i) => (
-            <button
-              key={v}
-              className={view === v && input ? "active" : ""}
-              aria-current={view === v && input ? "page" : undefined}
-              disabled={!input}
-              onClick={() => navigate(v)}
-            >
-              <span className="nav-symbol" aria-hidden="true">
-                {["◫", "▤", "↗", "⇄", "▧", "⌖"][i]}
-              </span>
-              {friendly(v)}
-            </button>
-          ))}
-        </nav>
-        <div className="sidebar-bottom">
-          <p>
-            Capital decisions,
-            <br />
-            with the assumptions in view.
-          </p>
-          <span>Model 2.0</span>
-          {user && (
-            <button
-              onClick={() =>
-                perform(async () => {
-                  await api.logout();
-                  localStorage.removeItem(
-                    `prospect-draft:${user.workspace_id}`,
-                  );
-                  location.assign("/");
-                })
-              }
-            >
-              {user.mode === "local" ? "Clear browser draft" : "Sign out"}
-            </button>
-          )}
-        </div>
+        {input && (
+          <>
+            {" "}
+            <div className="sidebar-divider" />
+            <nav aria-label="Workspace navigation">
+              {views.map((v) => (
+                <button
+                  key={v}
+                  className={view === v ? "active" : ""}
+                  aria-current={view === v ? "page" : undefined}
+                  onClick={() => navigate(v)}
+                >
+                  {v === "locations" ? "Field map" : friendly(v)}
+                </button>
+              ))}
+            </nav>
+          </>
+        )}
       </aside>
       <div className="app-body">
         <header className="topbar">
           <div className="breadcrumb">
-            Workspace <span>/</span> {input ? friendly(view) : "Portfolios"}
+            {input && (
+              <>
+                <button
+                  className="text-button"
+                  onClick={() => switchPortfolio(null)}
+                >
+                  Portfolios
+                </button>
+                <span>/</span>
+                {view === "locations" ? "Field map" : friendly(view)}
+              </>
+            )}
           </div>
           <div className="topbar-right">
             <span className="connection">
               {user ? user.name : authReady ? "Sample access" : "Connecting…"}
             </span>
+            {user && user.mode !== "local" && (
+              <button
+                onClick={() =>
+                  perform(async () => {
+                    await api.logout();
+                    localStorage.removeItem(
+                      `prospect-draft:${user.workspace_id}`,
+                    );
+                    location.assign("/");
+                  })
+                }
+              >
+                Sign out
+              </button>
+            )}
             {!user && authReady && (
               <a className="button" href="/api/auth/login">
                 Sign in
               </a>
             )}
-            <button onClick={startNew}>New portfolio</button>
+            <button
+              className={input ? undefined : "primary"}
+              onClick={startNew}
+            >
+              New portfolio
+            </button>
           </div>
         </header>
         <main id="workspace" tabIndex={-1}>
@@ -799,144 +847,126 @@ export default function Workbench() {
           {!input ? (
             <div className="home">
               <div className="page-heading">
-                <div>
-                  <p className="eyeline">Exploration & production</p>
-                  <h1>
-                    Put capital behind
-                    <br />
-                    the right prospects.
-                  </h1>
-                  <p>
-                    Compare drill, farm-out, divest and defer decisions.
-                    <br />
-                    Understand the return, the downside and what drives each
-                    choice.
-                  </p>
-                </div>
-                <button className="primary" onClick={startNew}>
-                  Create a portfolio
-                </button>
+                <h1>Portfolios</h1>
+                <p>
+                  Compare drilling, farm-out, sale and deferral across your
+                  prospects.
+                </p>
               </div>
+              {(portfolios.length > 0 || drafts.length > 0) && (
+                <section className="panel">
+                  <h2>Saved portfolios</h2>
+                  {drafts.length > 0 && (
+                    <details>
+                      <summary>
+                        Recover browser drafts ({drafts.length})
+                      </summary>
+                      <ul>
+                        {drafts.map((d) => (
+                          <li key={d.id}>
+                            <button
+                              className="text-button"
+                              onClick={() => perform(() => recoverDraft(d))}
+                            >
+                              {d.input.name} - {d.input.prospects.length}{" "}
+                              prospects
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  )}
+                  {portfolios.length ? (
+                    <div className="table-scroll">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Portfolio</th>
+                            <th>Prospects</th>
+                            <th>Updated</th>
+                            <th>Revision</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {portfolios.map((p) => (
+                            <tr key={p.id}>
+                              <td>
+                                <button
+                                  className="text-button"
+                                  onClick={() => openSaved(p)}
+                                >
+                                  {p.name}
+                                </button>
+                              </td>
+                              <td>{p.input.prospects.length}</td>
+                              <td>
+                                {new Date(
+                                  p.updated * 1000,
+                                ).toLocaleDateString()}
+                              </td>
+                              <td>{p.revision}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <p className="muted">
+                      {user
+                        ? "Your saved analyses will appear here. Start with a new portfolio or adapt a sample."
+                        : "Sign in to save, run and return to your own analyses."}
+                    </p>
+                  )}
+                </section>
+              )}
               <section>
                 <div className="section-head">
-                  <h2>Explore a sample portfolio</h2>
+                  <h2>Sample portfolios</h2>
                   <span className="muted">
                     Illustrative data · precomputed results
                   </span>
                 </div>
                 <div className="sample-grid">
-                  <button
-                    className="sample-card"
-                    disabled={busy}
-                    onClick={() => loadDemo("permian")}
-                  >
-                    <div className="sample-art permian">
-                      <span>Delaware / Midland</span>
-                      <svg viewBox="0 0 300 100" aria-hidden="true">
-                        <path
-                          d="m0 90 40-25 35 10 55-55 40 15 40-25 90 45"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="2"
-                        />
-                        <path
-                          d="m0 95 40-15 35 10 55-40 40 10 40-25 90 45"
-                          fill="none"
-                          stroke="currentColor"
-                          opacity=".4"
-                        />
-                      </svg>
+                  {(
+                    [
+                      [
+                        "permian",
+                        "Delaware / Midland",
+                        "Permian Basin",
+                        "15 prospects · $150M budget",
+                      ],
+                      [
+                        "gom",
+                        "Deepwater exploration",
+                        "Gulf of Mexico",
+                        "8 prospects · $600M budget",
+                      ],
+                    ] as const
+                  ).map(([id, region, name, stats]) => (
+                    <div className="sample-launch" key={id}>
+                      <button
+                        className="sample-card"
+                        disabled={busy}
+                        onClick={() => loadDemo(id)}
+                      >
+                        <span>{region}</span>
+                        <strong>{name}</strong>
+                        <span>{stats}</span>
+                        <span className="open-sample">
+                          Open allocation <span aria-hidden="true">→</span>
+                        </span>
+                      </button>
+                      <button
+                        className="primary"
+                        disabled={busy}
+                        onClick={() => loadDemo(id, true)}
+                        aria-label={"Explore " + name + " field map"}
+                      >
+                        Explore map
+                      </button>
                     </div>
-                    <div className="sample-copy">
-                      <h3>Permian Basin</h3>
-                      <p>15 prospects · $150M budget</p>
-                      <span>
-                        Open allocation workspace <b aria-hidden="true">↗</b>
-                      </span>
-                    </div>
-                  </button>
-                  <button
-                    className="sample-card"
-                    disabled={busy}
-                    onClick={() => loadDemo("gom")}
-                  >
-                    <div className="sample-art offshore">
-                      <span>Deepwater exploration</span>
-                      <svg viewBox="0 0 300 100" aria-hidden="true">
-                        <path
-                          d="M0 20q40 30 75 0t75 0 75 0 75 0M0 50q40 30 75 0t75 0 75 0 75 0M0 80q40 30 75 0t75 0 75 0 75 0"
-                          fill="none"
-                          stroke="currentColor"
-                        />
-                      </svg>
-                    </div>
-                    <div className="sample-copy">
-                      <h3>Gulf of Mexico</h3>
-                      <p>8 prospects · $600M budget</p>
-                      <span>
-                        Open allocation workspace <b aria-hidden="true">↗</b>
-                      </span>
-                    </div>
-                  </button>
+                  ))}
                 </div>
-              </section>
-              <section className="panel">
-                <h2>Saved portfolios</h2>
-                {drafts.length > 0 && (
-                  <details>
-                    <summary>Recover browser drafts ({drafts.length})</summary>
-                    <ul>
-                      {drafts.map((d) => (
-                        <li key={d.id}>
-                          <button
-                            className="text-button"
-                            onClick={() => perform(() => recoverDraft(d))}
-                          >
-                            {d.input.name} - {d.input.prospects.length}{" "}
-                            prospects
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  </details>
-                )}
-                {portfolios.length ? (
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Portfolio</th>
-                        <th>Prospects</th>
-                        <th>Updated</th>
-                        <th>Revision</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {portfolios.map((p) => (
-                        <tr key={p.id}>
-                          <td>
-                            <button
-                              className="text-button"
-                              onClick={() => openSaved(p)}
-                            >
-                              {p.name}
-                            </button>
-                          </td>
-                          <td>{p.input.prospects.length}</td>
-                          <td>
-                            {new Date(p.updated * 1000).toLocaleDateString()}
-                          </td>
-                          <td>{p.revision}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                ) : (
-                  <p className="muted">
-                    {user
-                      ? "Your saved analyses will appear here. Start with a new portfolio or adapt a sample."
-                      : "Sign in to save, run and return to your own analyses."}
-                  </p>
-                )}
               </section>
             </div>
           ) : (
@@ -955,13 +985,13 @@ export default function Workbench() {
                     />
                   </label>
                   <p>
-                    {input.prospects.length} prospects <span>·</span>{" "}
-                    {money(input.capital_budget)} budget <span>·</span>{" "}
-                    {sample
-                      ? "Sample portfolio · precomputed results"
-                      : dirty
-                        ? "Unsaved changes"
-                        : `Saved revision ${saved?.revision ?? 1}`}
+                    {input.prospects.length}{" "}
+                    {input.prospects.length === 1 ? "prospect" : "prospects"} ·{" "}
+                    {money(input.capital_budget)} budget
+                    {sample && " · Illustrative sample (precomputed)"}
+                    {dirty
+                      ? " · Unsaved changes"
+                      : saved && ` · Saved revision ${saved.revision}`}
                   </p>
                 </div>
                 <div className="actions">
@@ -1005,90 +1035,80 @@ export default function Workbench() {
               )}
               {stale && (
                 <div className="stale-banner" role="status">
-                  Inputs have changed. Displayed results belong to the previous
-                  run. Run analysis to apply your changes.
+                  {view === "locations"
+                    ? "Inputs have changed. The map uses current draft locations and costs. Run analysis to update portfolio comparisons."
+                    : "Inputs have changed. Displayed results belong to the previous run. Run analysis to apply your changes."}
                 </div>
               )}
-              {sample && (
-                <div className="sample-banner">
-                  Sample portfolio · precomputed results · Model{" "}
-                  {analysis?.model_version}. Edit assumptions and run to create
-                  your own saved analysis.
-                </div>
-              )}
-              {scenario && (
-                <div className="scenario-bar">
-                  <label>
-                    Result scenario{" "}
-                    <select
-                      value={scenario.scenario_name}
-                      onChange={(e) => {
-                        setScenarioName(e.target.value);
-                        setSelectedPoint(null);
-                      }}
-                    >
-                      {analysis!.scenario_comparison.scenario_results.map(
-                        (s) => (
-                          <option key={s.scenario_name}>
-                            {s.scenario_name}
-                          </option>
-                        ),
-                      )}
-                    </select>
-                  </label>
-                  <span>
-                    Run {runId ? runId.slice(0, 8) : "sample"} <span>·</span>{" "}
-                    {analysis!.input.simulation_iterations.toLocaleString()}{" "}
-                    simulations <span>·</span>{" "}
-                    {percent(analysis!.input.discount_rate)} discount rate
-                  </span>
-                </div>
-              )}
+              {scenario &&
+                view !== "prospects" &&
+                view !== "scenarios" &&
+                !(view === "locations" && stale) && (
+                  <div className="scenario-bar">
+                    <label>
+                      Result scenario{" "}
+                      <select
+                        value={scenario.scenario_name}
+                        onChange={(e) => {
+                          setScenarioName(e.target.value);
+                          setSelectedPoint(null);
+                        }}
+                      >
+                        {analysis!.scenario_comparison.scenario_results.map(
+                          (s) => (
+                            <option key={s.scenario_name}>
+                              {s.scenario_name}
+                            </option>
+                          ),
+                        )}
+                      </select>
+                    </label>
+                    <span>
+                      Model {analysis!.model_version}
+                      {runId && ` · Run ${runId.slice(0, 8)}`} <span>·</span>{" "}
+                      {analysis!.input.simulation_iterations.toLocaleString()}{" "}
+                      simulations <span>·</span>{" "}
+                      {percent(analysis!.input.discount_rate)} discount rate
+                    </span>
+                  </div>
+                )}
               {(view === "allocation" || view === "overview") && (
                 <>
                   {point ? (
                     <>
                       <section className="recommendation">
                         <div>
-                          <span
-                            className="recommendation-icon"
-                            aria-hidden="true"
-                          >
-                            ↗
-                          </span>
-                          <div>
-                            <h1>
-                              {selectedPoint
-                                ? "Selected allocation"
-                                : "Recommended allocation"}
-                            </h1>
-                            <p>
-                              {
-                                Object.values(point.allocation).filter(
-                                  (d) => d === "drill",
-                                ).length
-                              }{" "}
-                              drill ·{" "}
-                              {
-                                Object.values(point.allocation).filter(
-                                  (d) => d === "farm_out",
-                                ).length
-                              }{" "}
-                              farm-out ·{" "}
-                              {
-                                Object.values(point.allocation).filter(
-                                  (d) => d === "divest",
-                                ).length
-                              }{" "}
-                              divest ·{" "}
-                              {
-                                Object.values(point.allocation).filter(
-                                  (d) => d === "defer",
-                                ).length
-                              }{" "}
-                              defer
-                            </p>
-                          </div>
+                          <h1>
+                            {selectedPoint
+                              ? "Selected allocation"
+                              : "Recommended allocation"}
+                          </h1>
+                          <p>
+                            {
+                              Object.values(point.allocation).filter(
+                                (d) => d === "drill",
+                              ).length
+                            }{" "}
+                            drill ·{" "}
+                            {
+                              Object.values(point.allocation).filter(
+                                (d) => d === "farm_out",
+                              ).length
+                            }{" "}
+                            farm-out ·{" "}
+                            {
+                              Object.values(point.allocation).filter(
+                                (d) => d === "divest",
+                              ).length
+                            }{" "}
+                            divest ·{" "}
+                            {
+                              Object.values(point.allocation).filter(
+                                (d) => d === "defer",
+                              ).length
+                            }{" "}
+                            defer
+                          </p>
                         </div>
                         <span className="verified-label">
                           Constraints verified
@@ -1177,7 +1197,7 @@ export default function Workbench() {
                   )}
                 </>
               )}
-              {(view === "allocation" || view === "prospects") && (
+              {((view === "allocation" && point) || view === "prospects") && (
                 <section className="panel">
                   <div className="section-head">
                     <div>
@@ -1240,75 +1260,91 @@ export default function Workbench() {
                         onChange={(e) => setQuery(e.target.value)}
                       />
                     </label>
-                    <label>
-                      Decision{" "}
-                      <select
-                        value={decisionFilter}
-                        onChange={(e) => setDecisionFilter(e.target.value)}
-                      >
-                        <option value="all">All decisions</option>
-                        {Object.entries(DECISION_LABELS).map(([k, v]) => (
-                          <option key={k} value={k}>
-                            {v}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
+                    {view === "allocation" && (
+                      <label>
+                        Decision{" "}
+                        <select
+                          value={decisionFilter}
+                          onChange={(e) => setDecisionFilter(e.target.value)}
+                        >
+                          <option value="all">All decisions</option>
+                          {Object.entries(DECISION_LABELS).map(([k, v]) => (
+                            <option key={k} value={k}>
+                              {v}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
                     <span className="muted">{rows.length} shown</span>
                   </div>
                   <div className="table-scroll">
-                    <table className="allocation-table">
+                    <table className={`allocation-table ${view}`}>
                       <thead>
                         <tr>
-                          {(["name", "capital", "npv"] as const).map((k) => (
-                            <th
-                              key={k}
-                              aria-sort={
-                                sort === k
-                                  ? descending
-                                    ? "descending"
-                                    : "ascending"
-                                  : "none"
-                              }
-                            >
-                              <button
-                                onClick={() => {
-                                  setSort(k);
-                                  setDescending(
-                                    sort === k ? !descending : k !== "name",
-                                  );
-                                }}
-                              >
-                                {k === "name"
-                                  ? "Prospect"
-                                  : k === "capital"
-                                    ? "Capital required"
-                                    : "Expected NPV"}{" "}
-                                {sort === k ? (descending ? "↓" : "↑") : ""}
-                              </button>
-                            </th>
-                          ))}
-                          <th>Decision</th>
-                          <th>P(positive NPV)</th>
-                          <th>Constraint / change</th>
+                          {view === "prospects" ? (
+                            <>
+                              <th>Prospect</th>
+                              <th>P50 resource</th>
+                              <th>Drilling cost (base)</th>
+                              <th>Working interest</th>
+                              <th>Required decision</th>
+                            </>
+                          ) : (
+                            <>
+                              {(
+                                ["name", "decision", "npv", "capital"] as const
+                              ).map((k) =>
+                                k === "decision" ? (
+                                  <th key={k}>Decision</th>
+                                ) : (
+                                  <th
+                                    key={k}
+                                    aria-sort={
+                                      sort === k
+                                        ? descending
+                                          ? "descending"
+                                          : "ascending"
+                                        : "none"
+                                    }
+                                  >
+                                    <button
+                                      onClick={() => {
+                                        setSort(k);
+                                        setDescending(
+                                          sort === k
+                                            ? !descending
+                                            : k !== "name",
+                                        );
+                                      }}
+                                    >
+                                      {k === "name"
+                                        ? "Prospect"
+                                        : k === "capital"
+                                          ? "Capital required"
+                                          : "Expected NPV"}{" "}
+                                      {sort === k
+                                        ? descending
+                                          ? "↓"
+                                          : "↑"
+                                        : ""}
+                                    </button>
+                                  </th>
+                                ),
+                              )}
+
+                              <th>P(positive NPV)</th>
+                              <th>Constraint / change</th>
+                            </>
+                          )}
                         </tr>
                       </thead>
                       <tbody>
                         {rows.map(({ p, d, option }) => {
-                          const fixed =
-                            input.constraints.fixed_decisions[p.prospect_id];
-                          const mandate =
-                            input.constraints.mandatory_drill?.includes(
-                              p.prospect_id,
-                            )
-                              ? "Required drill"
-                              : input.constraints.mandatory_defer?.includes(
-                                    p.prospect_id,
-                                  )
-                                ? "Required defer"
-                                : fixed
-                                  ? `Fixed ${DECISION_LABELS[fixed]}`
-                                  : null;
+                          const requirement = requiredDecision(
+                            tableInput!.constraints,
+                            p.prospect_id,
+                          );
                           const prior =
                             baselineScenario?.optimization_result
                               .recommended_portfolio.allocation[p.prospect_id];
@@ -1326,30 +1362,59 @@ export default function Workbench() {
                                 </button>
                                 <small>{friendly(p.basin)}</small>
                               </td>
-                              <td>
-                                {option ? money(option.capital_required) : "—"}
-                              </td>
-                              <td
-                                className={
-                                  option && option.expected_npv < 0
-                                    ? "negative"
-                                    : ""
-                                }
-                              >
-                                {option ? money(option.expected_npv) : "—"}
-                              </td>
-                              <td>{d ? <Decision value={d} /> : "Not run"}</td>
-                              <td>
-                                {option
-                                  ? percent(option.probability_positive_npv)
-                                  : "—"}
-                              </td>
-                              <td>
-                                {mandate ??
-                                  (prior && prior !== d
-                                    ? `${DECISION_LABELS[prior]} → ${d ? DECISION_LABELS[d] : ""}`
-                                    : "—")}
-                              </td>
+                              {view === "prospects" ? (
+                                <>
+                                  <td>
+                                    {p.resource_estimate.p50.toLocaleString()}{" "}
+                                    {p.resource_estimate.unit}
+                                  </td>
+                                  <td>{money(p.well_cost.base)}</td>
+                                  <td>{percent(p.working_interest)}</td>
+                                  <td>
+                                    {requirement ? (
+                                      <Decision value={requirement} />
+                                    ) : (
+                                      "Optimizer chooses"
+                                    )}
+                                  </td>
+                                </>
+                              ) : (
+                                <>
+                                  <td>{d && <Decision value={d} />}</td>
+                                  <td
+                                    className={
+                                      option && option.expected_npv < 0
+                                        ? "negative"
+                                        : ""
+                                    }
+                                  >
+                                    {option ? money(option.expected_npv) : "—"}
+                                  </td>
+                                  <td>
+                                    {option
+                                      ? money(option.capital_required)
+                                      : "—"}
+                                  </td>
+
+                                  <td>
+                                    {option
+                                      ? percent(option.probability_positive_npv)
+                                      : "—"}
+                                  </td>
+                                  <td>
+                                    {requirement &&
+                                      `Required ${DECISION_LABELS[requirement]}`}
+                                    {prior && d && prior !== d ? (
+                                      <div>
+                                        {DECISION_LABELS[prior]} →{" "}
+                                        {DECISION_LABELS[d]}
+                                      </div>
+                                    ) : (
+                                      !requirement && "—"
+                                    )}
+                                  </td>
+                                </>
+                              )}
                             </tr>
                           );
                         })}
@@ -1374,7 +1439,6 @@ export default function Workbench() {
               {view === "allocation" && comparison}
               {view === "scenarios" && (
                 <>
-                  <PriceEditor input={input} onChange={mutate} />
                   {analysis && (
                     <ScenarioComparison
                       analysis={analysis}
@@ -1385,19 +1449,65 @@ export default function Workbench() {
                       }}
                     />
                   )}
+                  <PriceEditor input={input} onChange={mutate} />
                 </>
               )}
               {view === "locations" && (
                 <>
-                  <SpatialView
-                    prospects={analysis?.input.prospects ?? input.prospects}
-                    point={point}
-                    onSelect={(id) => {
-                      setSelectedId(id);
-                      setEditing(false);
-                    }}
-                  />
-                  {sample && (
+                  <ErrorBoundary
+                    fallback={
+                      <p role="alert">
+                        The map could not load. Your inputs and results are
+                        still available in Prospects and Allocation.
+                      </p>
+                    }
+                  >
+                    <Suspense
+                      fallback={<p role="status">Loading field map...</p>}
+                    >
+                      <Development
+                        key={sample && !saved && !stale ? "public" : "local"}
+                        input={input}
+                        analysis={stale ? null : analysis}
+                        point={stale ? null : point}
+                        scenario={stale ? undefined : scenario}
+                        publicSample={!!sample && !saved && !stale}
+                        busy={busy || !!conflict || active(job)}
+                        plan={plan}
+                        onPlan={setPlan}
+                        onOpen={(id) => {
+                          setSelectedId(id);
+                          setEditing(stale || !analysis);
+                        }}
+                        onScenario={(name) => {
+                          setScenarioName(name);
+                          setSelectedPoint(null);
+                        }}
+                        onCopy={(copy) => {
+                          if (
+                            dirty &&
+                            !window.confirm(
+                              "Open a new case from these unsaved inputs? Save the current portfolio first if you need to keep both versions.",
+                            )
+                          )
+                            return;
+                          switchPortfolio(copy);
+                          setNotice(
+                            "Separate drill case created. Review costs and mandates, then run analysis.",
+                          );
+                        }}
+                        onAdd={(p) => {
+                          mutate({
+                            ...input,
+                            prospects: [...input.prospects, p],
+                          });
+                          setSelectedId(p.prospect_id);
+                          setEditing(true);
+                        }}
+                      />
+                    </Suspense>
+                  </ErrorBoundary>
+                  {sample && analysis && point && !stale && (
                     <section className="panel">
                       <h2>Subsurface illustration</h2>
                       <p className="muted">
@@ -1413,15 +1523,15 @@ export default function Workbench() {
                         <ErrorBoundary
                           fallback={
                             <p role="alert">
-                              3D is unavailable. Use the location table.
+                              3D is unavailable. Use the field map.
                             </p>
                           }
                         >
                           <Suspense fallback={<p>Loading 3D illustration…</p>}>
                             <Subsurface
                               sample={sample}
-                              analysis={analysis!}
-                              scenario={scenarioName}
+                              prospects={analysis.input.prospects}
+                              decisions={point.allocation}
                             />
                           </Suspense>
                         </ErrorBoundary>
@@ -1432,9 +1542,107 @@ export default function Workbench() {
               )}
               {view === "reports" && (
                 <>
+                  {saved && (
+                    <details className="panel run-history">
+                      <summary>
+                        Saved runs and comparison ({jobs.length})
+                      </summary>
+                      <label className="field">
+                        <span>Compare current results with</span>
+                        <select
+                          disabled={busy || !analysis}
+                          value={baselineId}
+                          onChange={(e) => {
+                            setBaselineId(e.target.value);
+                            const id = e.target.value;
+                            const epoch = workspaceEpoch.current;
+                            setBaseline(null);
+                            if (id)
+                              perform(async () => {
+                                const result = await api.result(id);
+                                if (workspaceEpoch.current === epoch)
+                                  setBaseline(result);
+                              });
+                          }}
+                        >
+                          <option value="">No comparison</option>
+                          {jobs
+                            .filter(
+                              (j) => j.status === "completed" && j.id !== runId,
+                            )
+                            .map((j) => (
+                              <option key={j.id} value={j.id}>
+                                {new Date(j.created * 1000).toLocaleString()} ·{" "}
+                                {j.id.slice(0, 8)}
+                              </option>
+                            ))}
+                        </select>
+                      </label>
+                      {baselineScenario && point && (
+                        <p>
+                          Expected NPV change:{" "}
+                          <strong>
+                            {money(
+                              point.expected_npv -
+                                baselineScenario.optimization_result
+                                  .recommended_portfolio.expected_npv,
+                            )}
+                          </strong>
+                          . Decision changes are shown in the allocation table.
+                        </p>
+                      )}
+                      <div className="table-scroll">
+                        <table>
+                          <thead>
+                            <tr>
+                              <th>Created</th>
+                              <th>Status</th>
+                              <th>Progress</th>
+                              <th>Action</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {jobs.map((j) => (
+                              <tr key={j.id}>
+                                <td>
+                                  {new Date(j.created * 1000).toLocaleString()}
+                                </td>
+                                <td>{friendly(j.status)}</td>
+                                <td>{Math.round(j.progress * 100)}%</td>
+                                <td>
+                                  {j.status === "completed" ? (
+                                    <button
+                                      onClick={() =>
+                                        perform(() => showHistoricalRun(j))
+                                      }
+                                    >
+                                      Open run
+                                    </button>
+                                  ) : j.status === "failed" ||
+                                    j.status === "cancelled" ? (
+                                    <span>
+                                      Review inputs, then Run analysis
+                                    </span>
+                                  ) : (
+                                    j.message
+                                  )}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                      {!jobs.length && (
+                        <p className="muted">
+                          Save and run this portfolio to build an analysis
+                          history.
+                        </p>
+                      )}
+                    </details>
+                  )}
                   <section className="panel">
                     <h1>Analysis report</h1>
-                    <div className="actions">
+                    <div className="actions report-actions">
                       <button
                         onClick={() =>
                           download(
@@ -1468,7 +1676,7 @@ export default function Workbench() {
                     </div>
                     {analysis && point && (
                       <>
-                        <h2>{analysis.input.name}</h2>
+                        <h2 className="report-name">{analysis.input.name}</h2>
                         <p>
                           {scenario?.scenario_name} ·{" "}
                           {new Date(analysis.generated_at).toLocaleString()}
@@ -1525,108 +1733,23 @@ export default function Workbench() {
                             </tbody>
                           </table>
                         </div>
-                        <h3>Method and assumptions</h3>
-                        <ul className="methodology">
-                          {analysis.methodology.map((m) => (
-                            <li key={m}>{m}</li>
+                        <details className="report-notes">
+                          <summary>Method and assumptions</summary>
+                          <ul className="methodology">
+                            {analysis.methodology.map((m) => (
+                              <li key={m}>{m}</li>
+                            ))}
+                          </ul>
+                        </details>
+                        <details className="report-notes">
+                          <summary>Prospect sources</summary>
+                          {analysis.input.prospects.map((p) => (
+                            <p key={p.prospect_id}>
+                              <strong>{p.name}:</strong> {p.assumption_source}
+                            </p>
                           ))}
-                        </ul>
-                        <h3>Prospect sources</h3>
-                        {analysis.input.prospects.map((p) => (
-                          <p key={p.prospect_id}>
-                            <strong>{p.name}:</strong> {p.assumption_source}
-                          </p>
-                        ))}
+                        </details>
                       </>
-                    )}
-                  </section>
-                  <section className="panel">
-                    <h2>Saved runs and comparison</h2>
-                    <label className="field">
-                      <span>Compare current results with</span>
-                      <select
-                        value={baselineId}
-                        onChange={(e) => {
-                          setBaselineId(e.target.value);
-                          const id = e.target.value;
-                          const epoch = workspaceEpoch.current;
-                          setBaseline(null);
-                          if (id)
-                            perform(async () => {
-                              const result = await api.result(id);
-                              if (workspaceEpoch.current === epoch)
-                                setBaseline(result);
-                            });
-                        }}
-                      >
-                        <option value="">No comparison</option>
-                        {jobs
-                          .filter(
-                            (j) => j.status === "completed" && j.id !== runId,
-                          )
-                          .map((j) => (
-                            <option key={j.id} value={j.id}>
-                              {new Date(j.created * 1000).toLocaleString()} ·{" "}
-                              {j.id.slice(0, 8)}
-                            </option>
-                          ))}
-                      </select>
-                    </label>
-                    {baselineScenario && point && (
-                      <p>
-                        Expected NPV change:{" "}
-                        <strong>
-                          {money(
-                            point.expected_npv -
-                              baselineScenario.optimization_result
-                                .recommended_portfolio.expected_npv,
-                          )}
-                        </strong>
-                        . Decision changes are shown in the allocation table.
-                      </p>
-                    )}
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Created</th>
-                          <th>Status</th>
-                          <th>Progress</th>
-                          <th>Action</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {jobs.map((j) => (
-                          <tr key={j.id}>
-                            <td>
-                              {new Date(j.created * 1000).toLocaleString()}
-                            </td>
-                            <td>{friendly(j.status)}</td>
-                            <td>{Math.round(j.progress * 100)}%</td>
-                            <td>
-                              {j.status === "completed" ? (
-                                <button
-                                  onClick={() =>
-                                    perform(() => showHistoricalRun(j))
-                                  }
-                                >
-                                  Open run
-                                </button>
-                              ) : j.status === "failed" ||
-                                j.status === "cancelled" ? (
-                                <span>Review inputs, then Run analysis</span>
-                              ) : (
-                                j.message
-                              )}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                    {!jobs.length && (
-                      <p className="muted">
-                        Save and run this portfolio to build an analysis
-                        history.
-                      </p>
                     )}
                   </section>
                 </>
@@ -1634,12 +1757,6 @@ export default function Workbench() {
             </>
           )}
         </main>
-        <footer className="workspace-footer">
-          <span>Prospect Engine</span>
-          <span>
-            USD · Annual cash flows · Human-reviewed capital decisions
-          </span>
-        </footer>
       </div>
       {settings && input && (
         <Drawer
@@ -1696,47 +1813,15 @@ export default function Workbench() {
           </div>
           {!editing && selectedEvidence ? (
             <>
-              <ProspectEvidence
-                prospect={
-                  analysis!.input.prospects.find(
-                    (p) => p.prospect_id === selectedId,
-                  ) ?? selected
-                }
-                result={selectedEvidence}
-              />
-              <label className="field">
-                <span>Fix this decision for the next run</span>
-                <select
-                  value={
-                    input.constraints.fixed_decisions[selected.prospect_id] ??
-                    ""
-                  }
-                  onChange={(e) => {
-                    const fixed = { ...input.constraints.fixed_decisions };
-                    if (e.target.value)
-                      fixed[selected.prospect_id] = e.target
-                        .value as DecisionType;
-                    else delete fixed[selected.prospect_id];
-                    mutate({
-                      ...input,
-                      constraints: {
-                        ...input.constraints,
-                        fixed_decisions: fixed,
-                      },
-                    });
-                  }}
-                >
-                  <option value="">Let the optimizer choose</option>
-                  {Object.entries(DECISION_LABELS).map(([k, v]) => (
-                    <option key={k} value={k}>
-                      {v}
-                    </option>
-                  ))}
-                </select>
-                <small>
-                  Changes require recalculation. Existing mandates still apply.
-                </small>
-              </label>
+              <ProspectEvidence prospect={selected} result={selectedEvidence} />
+              {selectedDraft && (
+                <RequiredDecision
+                  input={input}
+                  prospect={selectedDraft}
+                  onChange={mutate}
+                  label="Required decision for the next run"
+                />
+              )}
             </>
           ) : (
             <>

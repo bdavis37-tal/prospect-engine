@@ -13,6 +13,10 @@ docker compose -f docker-compose.yml -f docker-compose.production.yml up --build
 
 Route the TLS terminator to `127.0.0.1:8080`, preserve the public `Host`, and keep port 8000 private. Forward only trusted traffic to this loopback listener. Redirect HTTP to HTTPS and apply HSTS at the terminator after confirming the domain. Enforce request-rate limits at that boundary. Production refuses to start without complete OIDC configuration. Do not disable authentication to work around an identity configuration failure.
 
+## Optional public map services
+
+The compiled map can access USGS imagery and topographic tiles at `basemap.nationalmap.gov` and public feature queries at `arcgis.netl.doe.gov` and `gis.boem.gov`. The nginx policy allows only the tile host for additional images and the two GIS hosts for additional connections. These requests originate in the browser and can reveal the region viewed. For restricted deployments, remove the three external origins from the policy and verify the offline map against a private portfolio. Test live layer availability and coverage separately from portfolio analysis. No external service is required for the solver or for local distance and facility cost comparisons.
+
 ## Release gates
 
 1. Require a green **Production gates** CI run on the exact revision being released. It runs numerical/unit/security tests, contract checks, dependency scans, build budgets, real container builds and browser/accessibility tests.

@@ -203,3 +203,110 @@ test("selecting a frontier alternative compares its economics and changed decisi
   await page.getByRole("button", { name: "Reset to recommendation" }).click();
   await expect(comparison).toHaveCount(0);
 });
+
+test("draft mandates cannot relabel an existing allocation", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page
+    .getByRole("button", { name: /Delaware .* Midland Permian Basin/ })
+    .click();
+  const row = page
+    .locator(".allocation-table tbody tr")
+    .filter({ hasText: "Reeves County A-1" });
+  await row.getByRole("button").click();
+  await page
+    .getByLabel("Required decision for the next run")
+    .selectOption("defer");
+  await page.keyboard.press("Escape");
+  await expect(page.getByText(/Inputs have changed/)).toBeVisible();
+  await expect(row).not.toContainText("Required Defer");
+  await page
+    .getByRole("combobox", { name: "Decision", exact: true })
+    .selectOption("divest");
+  await page.getByRole("button", { name: "Prospects", exact: true }).click();
+  await expect(
+    page.getByRole("columnheader", { name: "P50 resource" }),
+  ).toBeVisible();
+  await expect(page.locator(".prospects tbody tr")).toHaveCount(
+    sample.input.prospects.length,
+  );
+  await expect(row).toContainText("Defer");
+  await page.getByLabel("Search prospects").fill("Permian Delaware");
+  await expect(page.locator(".prospects tbody tr")).toHaveCount(
+    sample.input.prospects.filter((p) => p.basin === "permian_delaware").length,
+  );
+});
+
+test("phone layouts keep decisions, plots and changed scenarios in view", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await page
+    .getByRole("button", { name: /Delaware .* Midland Permian Basin/ })
+    .click();
+  await expect(
+    page.locator(".allocation-table tbody tr").nth(1).locator(".decision"),
+  ).toBeInViewport();
+  await expect(page.locator(".frontier svg")).toBeVisible();
+  await expect
+    .poll(() =>
+      page
+        .locator(".frontier svg")
+        .evaluate((el) => el.getBoundingClientRect().width),
+    )
+    .toBeLessThan(390);
+  await page.getByRole("button", { name: "Scenarios", exact: true }).click();
+  await expect(page.getByRole("table").nth(1).locator("tbody tr")).toHaveCount(
+    sample.scenario_comparison.fragile_prospects.length,
+  );
+  await page.getByRole("button", { name: "Field map", exact: true }).click();
+  const plot = page.getByRole("region", { name: "Interactive prospect map" });
+  await expect(plot).toBeVisible();
+  await expect
+    .poll(() => plot.evaluate((el) => el.getBoundingClientRect().width))
+    .toBeLessThan(390);
+  await page.getByRole("button", { name: "Reports", exact: true }).click();
+  await page.emulateMedia({ media: "print" });
+  await expect(page.locator(".methodology li").first()).toBeVisible();
+});
+
+test("typing during save preserves edits and a second save writes them", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page
+    .getByRole("button", { name: "New portfolio", exact: true })
+    .click();
+  const name = page.getByLabel("Portfolio name", { exact: true });
+  await name.fill("First budget");
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/api/portfolios", async (route) => {
+    if (route.request().method() === "POST") await pending;
+    await route.continue();
+  });
+  const saving = page.waitForRequest(
+    (r) => r.url().endsWith("/api/portfolios") && r.method() === "POST",
+  );
+  const save = page.getByRole("button", { name: "Save", exact: true });
+  await save.click();
+  await saving;
+  await name.fill("Revised budget");
+  release();
+  await expect(save).toBeEnabled();
+  await expect(name).toHaveValue("Revised budget");
+  await expect(page.getByText(/Unsaved changes/)).toBeVisible();
+  await save.click();
+  await expect(page.getByText(/Saved revision 2/)).toBeVisible();
+  await page
+    .getByRole("link", { name: "Prospect Engine", exact: true })
+    .click();
+  await page.reload();
+  await expect(
+    page.getByRole("button", { name: "Revised budget", exact: true }).first(),
+  ).toBeVisible();
+});

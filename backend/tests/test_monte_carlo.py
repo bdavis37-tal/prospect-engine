@@ -91,3 +91,47 @@ def test_legacy_gas_quote_is_upgraded_once():
     assert canonical["operating_cost"]["base"] == raw["opex_per_boe"]["base"]
     assert "opex_per_boe" not in canonical
     assert Prospect(**canonical).model_dump() == canonical
+
+
+def test_sensitivities_match_full_simulation_without_extra_irr_solves(monkeypatch):
+    from app.engine import monte_carlo
+    from app.engine.decision_modeler import simulate_decisions
+    from app.engine.scenario_engine import sensitivities
+
+    prospect = Prospect(**_load_json("single_prospect_permian.json"))
+    scenario = _scenario()
+    low = prospect.model_copy(deep=True)
+    low.well_cost.low *= .8
+    low.well_cost.base *= .8
+    low.well_cost.high *= .8
+    expected = run_simulation(low, [scenario], 200, .1, 7, 11).expected_npv
+
+    calls = []
+    solve = monte_carlo._vectorized_irr
+
+    def count_calls(capital, flows):
+        calls.append(len(capital))
+        return solve(capital, flows)
+
+    monkeypatch.setattr(monte_carlo, "_vectorized_irr", count_calls)
+    _, _, drill = simulate_decisions(prospect, [scenario], 200, .1, random_seed=7, price_seed=11)
+    tornado = sensitivities(prospect, scenario, 200, .1, 7, 11, drill.expected_npv)
+    cost = next(item for item in tornado.sensitivities if item.variable_name == "Well cost")
+    assert cost.low_case_npv == expected
+    assert calls == [200]
+
+
+def test_full_carry_preserves_operating_draws_and_retains_facility_cost():
+    import numpy as np
+    from app.engine.monte_carlo import simulate_draws
+
+    prospect = Prospect(**_load_json("single_prospect_permian.json"))
+    prospect.facility_cost = 750_000
+    args = (prospect, _scenario(), 500, .1, 13, 17)
+    drill, cost, flows = simulate_draws(*args)
+    for carry in (.6, 1.0):
+        farm, capital, farm_flows = simulate_draws(*args, partner_carry_pct=carry)
+        np.testing.assert_array_equal(farm_flows, flows)
+        facility = prospect.facility_cost * prospect.working_interest
+        np.testing.assert_allclose(capital, facility + (cost - facility) * (1 - carry))
+        np.testing.assert_allclose(farm - drill, cost - capital, atol=1e-7)

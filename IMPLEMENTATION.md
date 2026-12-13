@@ -44,3 +44,49 @@ The final additional browser test verifies recovery of an edited sample across n
 Model 2.1 regenerates both sample portfolios using an asymmetric log-volume fit through all three input quantiles. Operating costs carry a quote unit, and legacy gas inputs preserve their historical dollar-per-MCF basis. Historical completed run exports keep their original bytes. Jobs queued under the previous model require resubmission.
 
 Local verification: 56 backend tests, 23 frontend tests and nine Playwright scenarios passed. Browser tests used compiled assets, the nginx content security policy, a real API/worker and an isolated SQLite database. Coverage includes stale and legacy draft conflicts, JSON import with a prior run, template CSV import, and the exact deltas and prospect decisions shown in the [frontier comparison](docs/screenshots/frontier-comparison.png). The production build, initial bundle budget, generated API types and both dependency audits passed. The Docker engine was unavailable locally.
+
+## Workbench and model 2.1.1 verification, 2026-12-11
+
+The workbench separates editable prospect inputs from allocation results. It
+keeps saved work above samples and puts the scenario comparison ahead of the
+price editor. Reports expose saved runs first and include methodology and
+sources in print. The 3D illustration follows the selected allocation.
+
+Model 2.1.1 applies carry to sampled drilling and completion costs. Previously,
+full carry skipped two cost distributions and could shift operating expense
+draws. A regression test checks matched cash flows and facility costs. Only the
+drill case needs the full IRR, payout and histogram summaries. The regenerated
+Permian and Gulf samples retained their input hashes, recommended decisions,
+expected NPV and capital deployed to the cent in all ten scenarios.
+
+Local checks passed on Windows with 58 Python tests, 23 frontend tests and
+12 Playwright tests in Google Chrome. The compiled frontend used the nginx
+content security policy through a local proxy, the API and a worker with a
+disposable SQLite database. A backup and restore preserved both completed
+result hashes. The production build, entry bundle budget, generated types and
+both dependency audits passed. The Docker engine was offline. Container
+restart and live OIDC sign-in remain unverified here.
+
+## Regional field development
+
+The field map loads on demand. Users can explore public field outlines and infrastructure,
+measure detours, compare a hub with a minimum spanning tree, and export the geometry.
+The map estimates net upfront facility and line costs and compares drilling with the
+displayed allocation. A separate draft carries revised costs and drill mandates into
+the existing worker. The source portfolio stays unchanged. Private work starts offline.
+
+The illustrative Reeves County pair is 0.91 miles apart. At $150,000 per mile,
+60% avoided satellite facilities, no hub upgrade and 20% extra length, the sample
+saves about $76,900 against building separately. A hypothetical 1.73-mile route
+instead adds about $19,900. The base case still favors the original farm-outs.
+These are screening assumptions. The app does not model hydraulic capacity,
+rights of way, construction timing or access to third-party assets.
+
+Local verification covered 58 Python tests, 30 frontend tests and 16 Chrome tests
+including targeted reruns. The two-run analysis check needed a longer overall time
+budget on this host. Both worker assertions retain their individual 90-second limits.
+Live Chrome checks covered USGS tiles, NETL fields, crude lines, Gulf platforms
+and pipelines. External layers can time out and replies can be partial. The local
+boundaries, measurements and screening calculations remain available. The
+production build, entry budget and generated types passed. No container deployment
+or provider availability guarantee was tested.

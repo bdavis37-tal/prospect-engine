@@ -1,25 +1,19 @@
 import { useEffect, useRef, useCallback, useState } from "react";
 import * as THREE from "three";
-import { OrbitControls } from "./OrbitControls";
+import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import type {
-  DemoProspect,
   Demo3DScene,
-  DecisionComparison,
   Infrastructure3D,
   GeologicalLayer,
   CameraPreset,
 } from "../../types/demo";
-import type { DecisionType } from "../../types/portfolio";
-import { DECISION_COLORS } from "../../lib/constants";
+import type { Prospect,DecisionType } from "../../types/api.generated";
+import { DECISION_COLORS, DECISION_LABELS } from "../../lib/constants";
 
 interface SubsurfaceSceneProps {
-  prospects: DemoProspect[];
+  prospects: Prospect[];
   scene3d: Demo3DScene;
   decisions: Record<string, DecisionType>;
-  selectedProspectId?: string | null;
-  onSelectProspect?: (id: string) => void;
-  compact?: boolean;
-  filterProspectIds?: string[];
 }
 
 function latLonToScene(
@@ -42,10 +36,6 @@ export function SubsurfaceScene({
   prospects,
   scene3d,
   decisions,
-  selectedProspectId,
-  onSelectProspect,
-  compact = false,
-  filterProspectIds,
 }: SubsurfaceSceneProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
@@ -55,7 +45,6 @@ export function SubsurfaceScene({
   const prospectMeshesRef = useRef<Map<string, THREE.Group>>(new Map());
   const raycasterRef = useRef(new THREE.Raycaster());
   const mouseRef = useRef(new THREE.Vector2());
-  const animFrameRef = useRef<number>(0);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [layers, setLayers] = useState({
     surface: true,
@@ -66,14 +55,10 @@ export function SubsurfaceScene({
     labels: true,
   });
 
-  const SCENE_WIDTH = compact ? 40 : 80;
-  const SCENE_DEPTH = compact ? 40 : 80;
-  const SCENE_HEIGHT = compact ? 30 : 60;
+  const SCENE_WIDTH = 80;
+  const SCENE_DEPTH = 80;
+  const SCENE_HEIGHT = 60;
   const maxDepth = Math.max(...scene3d.prospect_3d.map((p) => p.target_depth_ft), 35000);
-
-  const visibleProspects = filterProspectIds
-    ? prospects.filter((p) => filterProspectIds.includes(p.prospect_id))
-    : prospects;
 
   const createScene = useCallback(() => {
     if (!containerRef.current) return;
@@ -84,7 +69,7 @@ export function SubsurfaceScene({
     // Scene
     const scene = new THREE.Scene();
     scene.background = new THREE.Color("#0B1017");
-    scene.fog = new THREE.FogExp2("#0B1017", compact ? 0.008 : 0.004);
+    scene.fog = new THREE.FogExp2("#0B1017", 0.004);
     sceneRef.current = scene;
 
     // Camera
@@ -97,15 +82,12 @@ export function SubsurfaceScene({
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
     renderer.setSize(width, height);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    renderer.shadowMap.enabled = true;
     containerRef.current.appendChild(renderer.domElement);
     rendererRef.current = renderer;
 
     // Controls
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.target.set(preset.target[0], preset.target[1], preset.target[2]);
-    controls.enableDamping = true;
-    controls.dampingFactor = 0.05;
     controls.maxDistance = 200;
     controls.minDistance = 5;
     controls.update();
@@ -116,7 +98,6 @@ export function SubsurfaceScene({
     scene.add(ambient);
     const directional = new THREE.DirectionalLight(0xffffff, 0.8);
     directional.position.set(30, 50, 20);
-    directional.castShadow = true;
     scene.add(directional);
     const pointLight = new THREE.PointLight(0x2FA7FF, 0.3, 100);
     pointLight.position.set(0, 20, 0);
@@ -133,33 +114,36 @@ export function SubsurfaceScene({
     buildTiebacks(scene);
     buildDepthScale(scene);
 
-    // Animation loop
-    const animate = () => {
-      animFrameRef.current = requestAnimationFrame(animate);
-      controls.update();
-      renderer.render(scene, camera);
-    };
-    animate();
-
-    // Resize
-    const onResize = () => {
-      if (!containerRef.current) return;
-      const w = containerRef.current.clientWidth;
-      const h = containerRef.current.clientHeight;
-      camera.aspect = w / h;
+    const render = () => renderer.render(scene,camera);
+    controls.addEventListener("change",render);
+    const container=containerRef.current;
+    const observer=new ResizeObserver(()=>{
+      const w=container.clientWidth,h=container.clientHeight;
+      if(!w||!h) return;
+      camera.aspect=w/h;
       camera.updateProjectionMatrix();
-      renderer.setSize(w, h);
-    };
-    window.addEventListener("resize", onResize);
+      renderer.setSize(w,h);
+      render();
+    });
+    observer.observe(container);
     return () => {
-      window.removeEventListener("resize", onResize);
-      cancelAnimationFrame(animFrameRef.current);
+      observer.disconnect();
+      controls.removeEventListener("change",render);
+      controls.dispose();
+      scene.traverse(obj=>{
+        if(obj instanceof THREE.Mesh || obj instanceof THREE.Line || obj instanceof THREE.Sprite){
+          obj.geometry.dispose();
+          const materials: THREE.Material[] = Array.isArray(obj.material) ? obj.material : [obj.material];
+          for (const mat of materials) {
+            if(mat instanceof THREE.SpriteMaterial) mat.map?.dispose();
+            mat.dispose();
+          }
+        }
+      });
       renderer.dispose();
-      if (containerRef.current?.contains(renderer.domElement)) {
-        containerRef.current.removeChild(renderer.domElement);
-      }
+      renderer.domElement.remove();
     };
-  }, [scene3d, compact]);
+  }, [scene3d,prospects,decisions]);
 
   const buildSurface = (scene: THREE.Scene) => {
     if (scene3d.scene_type === "offshore") {
@@ -252,7 +236,7 @@ export function SubsurfaceScene({
 
   const buildProspects = (scene: THREE.Scene) => {
     const meshMap = new Map<string, THREE.Group>();
-    visibleProspects.forEach((prospect) => {
+    prospects.forEach((prospect) => {
       const p3d = scene3d.prospect_3d.find((p) => p.prospect_id === prospect.prospect_id);
       if (!p3d) return;
 
@@ -270,7 +254,7 @@ export function SubsurfaceScene({
 
       // Column from surface to target
       const columnHeight = Math.abs(targetY - surfaceY);
-      const columnRadius = compact ? 0.2 : Math.max(0.15, (prospect.resource_estimate.p50 / 1000) * 0.4);
+      const columnRadius = Math.max(0.15, (prospect.resource_estimate.p50 / 1000) * 0.4);
       const columnGeo = new THREE.CylinderGeometry(columnRadius * 0.5, columnRadius, columnHeight, 8);
       const columnMat = new THREE.MeshPhongMaterial({ color, transparent: true, opacity: 0.6, emissive: color, emissiveIntensity: 0.2 });
       const column = new THREE.Mesh(columnGeo, columnMat);
@@ -278,7 +262,7 @@ export function SubsurfaceScene({
       group.add(column);
 
       // Reservoir target sphere
-      const sphereRadius = compact ? 0.5 : Math.max(0.3, columnRadius * 1.5);
+      const sphereRadius = Math.max(0.3, columnRadius * 1.5);
       const sphereGeo = new THREE.SphereGeometry(sphereRadius, 16, 16);
       const sphereMat = new THREE.MeshPhongMaterial({ color, emissive: color, emissiveIntensity: 0.5 });
       const sphere = new THREE.Mesh(sphereGeo, sphereMat);
@@ -289,7 +273,7 @@ export function SubsurfaceScene({
       const p10 = prospect.resource_estimate.p10;
       const p90 = prospect.resource_estimate.p90;
       const uncertainty = (p10 - p90) / Math.max(prospect.resource_estimate.p50, 1);
-      const haloRadius = compact ? 0.8 : Math.max(0.5, uncertainty * 1.5);
+      const haloRadius = Math.max(0.5, uncertainty * 1.5);
       const haloGeo = new THREE.SphereGeometry(haloRadius, 16, 16);
       const haloMat = new THREE.MeshBasicMaterial({
         color,
@@ -303,7 +287,7 @@ export function SubsurfaceScene({
       group.add(halo);
 
       // Surface marker pin
-      const pinGeo = new THREE.SphereGeometry(compact ? 0.3 : 0.4, 8, 8);
+      const pinGeo = new THREE.SphereGeometry(0.4, 8, 8);
       const pinMat = new THREE.MeshPhongMaterial({ color, emissive: color, emissiveIntensity: 0.3 });
       const pin = new THREE.Mesh(pinGeo, pinMat);
       pin.position.set(0, surfaceY + 0.5, 0);
@@ -377,7 +361,7 @@ export function SubsurfaceScene({
   const buildTiebacks = (scene: THREE.Scene) => {
     const tiebacks = scene3d.tieback_connections || [];
     tiebacks.forEach((tb) => {
-      const prospect = visibleProspects.find((p) => p.prospect_id === tb.from_prospect);
+      const prospect = prospects.find((p) => p.prospect_id === tb.from_prospect);
       const infra = scene3d.infrastructure.find((i) => i.name === tb.to_infrastructure);
       if (!prospect || !infra) return;
 
@@ -467,23 +451,8 @@ export function SubsurfaceScene({
       if (obj.name === "halos") obj.visible = layers.halos;
       if (obj.name === "labels") obj.visible = layers.labels;
     });
-  }, [layers]);
-
-  // Handle selection highlight
-  useEffect(() => {
-    prospectMeshesRef.current.forEach((group, id) => {
-      const isSelected = id === selectedProspectId;
-      group.scale.setScalar(isSelected ? 1.3 : 1.0);
-    });
-    if (selectedProspectId && cameraRef.current && controlsRef.current) {
-      const group = prospectMeshesRef.current.get(selectedProspectId);
-      if (group) {
-        const target = new THREE.Vector3();
-        group.getWorldPosition(target);
-        controlsRef.current.target.lerp(target, 0.3);
-      }
-    }
-  }, [selectedProspectId]);
+    if(cameraRef.current) rendererRef.current?.render(sceneRef.current,cameraRef.current);
+  }, [layers,createScene]);
 
   // Mouse interaction
   const handlePointerMove = useCallback((e: React.PointerEvent) => {
@@ -509,35 +478,12 @@ export function SubsurfaceScene({
     }
   }, []);
 
-  const handleClick = useCallback(() => {
-    if (hoveredId && onSelectProspect) onSelectProspect(hoveredId);
-  }, [hoveredId, onSelectProspect]);
-
-  const animateToPreset = (presetName: string) => {
+  const goToPreset = (presetName: string) => {
     const preset: CameraPreset | undefined = scene3d.camera_presets[presetName];
     if (!preset || !cameraRef.current || !controlsRef.current) return;
-    const cam = cameraRef.current;
-    const ctrl = controlsRef.current;
-    const startPos = cam.position.clone();
-    const endPos = new THREE.Vector3(...preset.position);
-    const startTarget = ctrl.target.clone();
-    const endTarget = new THREE.Vector3(...preset.target);
-    let t = 0;
-    const step = () => {
-      t += 0.03;
-      if (t >= 1) {
-        cam.position.copy(endPos);
-        ctrl.target.copy(endTarget);
-        ctrl.update();
-        return;
-      }
-      const ease = t * t * (3 - 2 * t);
-      cam.position.lerpVectors(startPos, endPos, ease);
-      ctrl.target.lerpVectors(startTarget, endTarget, ease);
-      ctrl.update();
-      requestAnimationFrame(step);
-    };
-    requestAnimationFrame(step);
+    cameraRef.current.position.set(...preset.position);
+    controlsRef.current.target.set(...preset.target);
+    controlsRef.current.update();
   };
 
   const captureView = () => {
@@ -550,102 +496,33 @@ export function SubsurfaceScene({
     link.click();
   };
 
-  const hoveredProspect = hoveredId ? visibleProspects.find((p) => p.prospect_id === hoveredId) : null;
+  const hoveredProspect = hoveredId ? prospects.find((p) => p.prospect_id === hoveredId) : null;
 
   return (
-    <div className={`relative ${compact ? "h-64" : "h-full"} w-full`}>
-      <div
-        ref={containerRef}
-        className="w-full h-full"
-        onPointerMove={handlePointerMove}
-        onClick={handleClick}
-        style={{ cursor: hoveredId ? "pointer" : "grab" }}
-      />
-
-      {/* Camera preset buttons */}
-      {!compact && (
-        <div className="absolute top-3 left-3 flex gap-1.5">
-          {[
-            { key: "perspective", label: "Perspective" },
-            { key: "top_down", label: "Top Down" },
-            { key: "cross_section", label: "Cross Section" },
-            { key: "infrastructure_focus", label: "Infrastructure" },
-          ].map((p) => (
-            <button
-              key={p.key}
-              onClick={() => animateToPreset(p.key)}
-              aria-label={`Camera view: ${p.label}`}
-              className="px-2 py-1 text-xs rounded bg-[#0a0e14]/80 text-white/90 hover:bg-white/[0.08] border border-white/[0.08] backdrop-blur-sm"
-            >
-              {p.label}
-            </button>
-          ))}
-        </div>
-      )}
-
-      {/* Layer toggles */}
-      {!compact && (
-        <div className="absolute top-3 right-3 flex flex-col gap-1">
-          {Object.entries(layers).map(([key, visible]) => (
-            <label key={key} className="flex items-center gap-1.5 text-xs text-white/90 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={visible}
-                onChange={() => setLayers((prev) => ({ ...prev, [key]: !prev[key as keyof typeof prev] }))}
-                className="w-3 h-3"
-              />
-              {key.charAt(0).toUpperCase() + key.slice(1)}
-            </label>
-          ))}
-        </div>
-      )}
-
-      {/* Capture button */}
-      {!compact && (
-        <button
-          onClick={captureView}
-          aria-label="Capture 3D view as PNG"
-          className="absolute bottom-3 right-3 px-3 py-1.5 text-xs rounded bg-[#0a0e14]/80 text-white/90 hover:bg-white/[0.08] border border-white/[0.08] backdrop-blur-sm"
-        >
-          Capture View
-        </button>
-      )}
-
-      {/* Tooltip */}
-      {hoveredProspect && (
-        <div className="absolute bottom-3 left-3 bg-[#0a0e14]/95 border border-white/[0.08] backdrop-blur-sm rounded-lg p-3 text-sm max-w-xs">
-          <div className="font-semibold text-white/90">{hoveredProspect.name}</div>
-          <div className="text-white/90 text-xs mt-1">{hoveredProspect.basin}</div>
-          <div className="flex items-center gap-2 mt-1.5">
-            <span
-              className="inline-block w-2 h-2 rounded-full"
-              style={{ backgroundColor: DECISION_COLORS[decisions[hoveredProspect.prospect_id] || "defer"] }}
-            />
-            <span className="text-xs text-white/90 capitalize">
-              {(decisions[hoveredProspect.prospect_id] || "defer").replace("_", " ")}
-            </span>
-          </div>
-          <div className="text-xs text-white/90 mt-1">
-            P50 EUR: {hoveredProspect.resource_estimate.p50.toLocaleString()} {hoveredProspect.resource_estimate.unit}
-          </div>
-        </div>
-      )}
-
-      {/* Legend */}
-      {!compact && (
-        <div className="absolute bottom-3 left-1/2 -translate-x-1/2 bg-[#0a0e14]/80 border border-white/[0.08] backdrop-blur-sm rounded px-3 py-1.5 flex gap-4 text-xs text-white/90">
-          {Object.entries(DECISION_COLORS).map(([key, color]) => (
-            <span key={key} className="flex items-center gap-1">
-              <span className="w-2 h-2 rounded-full" style={{ backgroundColor: color }} />
-              {key.replace("_", " ")}
-            </span>
-          ))}
-          <span className="flex items-center gap-1">
-            <span className="w-3 h-3 rounded-full border border-white/30 bg-transparent" style={{ opacity: 0.3 }} />
-            uncertainty
-          </span>
-        </div>
-      )}
-    </div>
+    <>
+      <div className="scene-controls">
+        {Object.keys(scene3d.camera_presets).map(key=>
+           <button key={key} onClick={()=>goToPreset(key)} aria-label={"Camera view: "+key.replace(/_/g," ")}>{key.charAt(0).toUpperCase()+key.slice(1).replace(/_/g," ")}</button>
+        )}
+        <button onClick={captureView} aria-label="Capture 3D view as PNG">Capture view</button>
+      </div>
+      <div className="scene-controls">
+        {Object.entries(layers).map(([key,visible])=>
+          <label key={key}><input type="checkbox" checked={visible} onChange={()=>setLayers(prev=>({...prev,[key]:!visible}))}/>{key.charAt(0).toUpperCase()+key.slice(1)}</label>
+        )}
+      </div>
+      <div className="scene-canvas" ref={containerRef} onPointerMove={handlePointerMove} onPointerLeave={()=>setHoveredId(null)}>
+        {hoveredProspect && <div className="scene-tip">
+          <strong>{hoveredProspect.name}</strong> · {DECISION_LABELS[decisions[hoveredProspect.prospect_id]]}
+          <div>P50 resource {hoveredProspect.resource_estimate.p50.toLocaleString()} {hoveredProspect.resource_estimate.unit}</div>
+        </div>}
+      </div>
+      <div className="scene-controls">
+        {Object.entries(DECISION_COLORS).map(([key,color])=>
+          <span key={key}><i style={{backgroundColor:color}}/>{DECISION_LABELS[key]}</span>
+        )}
+        {layers.halos && <span>Halos show uncertainty</span>}
+      </div>
+    </>
   );
 }

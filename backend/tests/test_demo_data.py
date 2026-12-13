@@ -25,7 +25,7 @@ def permian_input():
 
 @pytest.fixture
 def permian_results():
-    return _load(PERMIAN_DIR / "demo_results.json")
+    return _load(PERMIAN_DIR / "analysis.json")
 
 
 @pytest.fixture
@@ -40,7 +40,7 @@ def gom_input():
 
 @pytest.fixture
 def gom_results():
-    return _load(GOM_DIR / "demo_results.json")
+    return _load(GOM_DIR / "analysis.json")
 
 
 @pytest.fixture
@@ -113,11 +113,11 @@ class TestGomInput:
 class TestPermianResults:
     def test_has_results_for_all_prospects(self, permian_input, permian_results):
         input_ids = {p["prospect_id"] for p in permian_input["prospects"]}
-        result_ids = {r["prospect_id"] for r in permian_results["prospect_results"]}
+        result_ids = {r["prospect_id"] for r in permian_results["scenario_comparison"]["scenario_results"][0]["prospect_results"]}
         assert input_ids == result_ids
 
     def test_simulation_fields_present(self, permian_results):
-        for pr in permian_results["prospect_results"]:
+        for pr in permian_results["scenario_comparison"]["scenario_results"][0]["prospect_results"]:
             sim = pr["simulation"]
             assert "expected_npv" in sim
             assert "probability_positive_npv" in sim
@@ -127,7 +127,7 @@ class TestPermianResults:
             assert len(sim["annual_cash_flows_p50"]) == 30
 
     def test_decision_comparison_present(self, permian_results):
-        for pr in permian_results["prospect_results"]:
+        for pr in permian_results["scenario_comparison"]["scenario_results"][0]["prospect_results"]:
             dc = pr["decision_comparison"]
             assert "recommendation" in dc
             assert dc["recommendation"] in ("drill", "farm_out", "divest", "defer")
@@ -143,7 +143,7 @@ class TestPermianResults:
             assert "recommended_portfolio" in opt
 
     def test_tornado_present(self, permian_results):
-        for pr in permian_results["prospect_results"]:
+        for pr in permian_results["scenario_comparison"]["scenario_results"][0]["prospect_results"]:
             assert "tornado" in pr
             assert len(pr["tornado"]["sensitivities"]) > 0
 
@@ -151,7 +151,7 @@ class TestPermianResults:
 class TestGomResults:
     def test_has_results_for_all_prospects(self, gom_input, gom_results):
         input_ids = {p["prospect_id"] for p in gom_input["prospects"]}
-        result_ids = {r["prospect_id"] for r in gom_results["prospect_results"]}
+        result_ids = {r["prospect_id"] for r in gom_results["scenario_comparison"]["scenario_results"][0]["prospect_results"]}
         assert input_ids == result_ids
 
     def test_scenario_comparison_present(self, gom_results):

@@ -87,17 +87,18 @@ def _vectorized_irr(capital: np.ndarray, cashflows: np.ndarray, max_iter: int = 
     return result
 
 
-def run_simulation(
+def simulate_draws(
     prospect: Prospect,
-    price_scenarios: list[CommodityPriceScenario],
-    n_iterations: int = 10_000,
-    discount_rate: float = 0.10,
-    random_seed: int | None = 42,
-    price_seed: int | None = None,
-) -> SimulationResult:
-    """Run vectorized Monte Carlo simulation for a single prospect."""
+    scenario: CommodityPriceScenario,
+    n_iterations: int,
+    discount_rate: float,
+    random_seed: int | None,
+    price_seed: int | None,
+    *,
+    partner_carry_pct: float = 0.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return NPV, capital and cash flows without calculating report statistics."""
     rng = np.random.default_rng(random_seed)
-    scenario = price_scenarios[0]
 
     resource = _sample_resource(prospect.resource_estimate, n_iterations, rng)
     recovery = _sample_distribution(prospect.recovery_factor, n_iterations, rng)
@@ -134,11 +135,28 @@ def run_simulation(
     taxes = np.maximum(noi, 0.0) * prospect.tax_rate
     cashflows = noi - taxes
 
-    capital = (well_cost + completion_cost + prospect.facility_cost) * prospect.working_interest
+    # Carry applies to the sampled costs. Zeroing the distributions first would
+    # skip RNG draws at full carry and change the matched operating expenses.
+    drilling = (well_cost + completion_cost) * (1 - partner_carry_pct)
+    capital = (drilling + prospect.facility_cost) * prospect.working_interest
     years = np.arange(1, cashflows.shape[1] + 1)
     discounted = cashflows / (1 + discount_rate) ** years[None, :]
     npvs = discounted.sum(axis=1) - capital
+    return npvs, capital, cashflows
 
+
+def run_simulation(
+    prospect: Prospect,
+    price_scenarios: list[CommodityPriceScenario],
+    n_iterations: int = 10_000,
+    discount_rate: float = 0.10,
+    random_seed: int | None = 42,
+    price_seed: int | None = None,
+) -> SimulationResult:
+    """Run vectorized Monte Carlo simulation for a single prospect."""
+    npvs, capital, cashflows = simulate_draws(
+        prospect, price_scenarios[0], n_iterations, discount_rate, random_seed, price_seed
+    )
     irr = _vectorized_irr(capital, cashflows)
     cumulative = np.cumsum(cashflows, axis=1) - capital[:, None]
     positive = cumulative >= 0

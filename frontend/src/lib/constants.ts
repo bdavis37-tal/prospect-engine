@@ -11,10 +11,3 @@ export const DECISION_LABELS: Record<string, string> = {
   divest: "Divest",
   defer: "Defer",
 };
-
-export const DECISION_ICONS: Record<string, string> = {
-  drill: "D",
-  farm_out: "F",
-  divest: "S",
-  defer: "W",
-};

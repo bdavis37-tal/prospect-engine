@@ -48,11 +48,6 @@ def process_demo(scenario_name: str, scenario_dir: Path, all_scenarios: list[Com
     result = analyze(portfolio, lambda v,t: print(f"{v:.0%} {t}", flush=True))
     (scenario_dir / 'analysis.json').write_text(result.model_dump_json(), encoding='utf-8')
     (scenario_dir / 'demo_input.json').write_text(portfolio.model_dump_json(indent=2), encoding='utf-8')
-    legacy = dict(scenario_name=scenario_name, n_iterations=portfolio.simulation_iterations, random_seed=portfolio.random_seed,
-                  n_prospects=len(portfolio.prospects), capital_budget=portfolio.capital_budget, discount_rate=portfolio.discount_rate,
-                  prospect_results=[p.model_dump(mode='json') for p in result.scenario_comparison.scenario_results[0].prospect_results],
-                  scenario_comparison=result.scenario_comparison.model_dump(mode='json'))
-    (scenario_dir / 'demo_results.json').write_text(json.dumps(legacy), encoding='utf-8')
 
 
 def main() -> None:

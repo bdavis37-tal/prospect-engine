@@ -5,11 +5,11 @@ from datetime import datetime, timezone
 import numpy as np
 from app.engine.decision_modeler import simulate_decisions
 from app.engine.models import AnalysisResult, CommodityPriceScenario, PortfolioInput, ProspectResult, ScenarioComparison, ScenarioResult
-from app.engine.monte_carlo import run_simulation
+from app.engine.monte_carlo import simulate_draws
 from app.engine.portfolio_optimizer import optimize_portfolio
 from app.engine.sensitivity import generate_tornado
 
-MODEL_VERSION = '2.1.0'
+MODEL_VERSION = '2.1.1'
 METHODOLOGY = [
     'IRR summaries cover only draws with a unique conventional IRR; irr_defined_fraction reports coverage. Payout summaries condition on payout within modeled life; probability_payout_within_life reports coverage.',
     'All monetary values are USD. Gas is priced per MCF; BOE gas volumes use 6 MCF/BOE. No FX conversion is assumed.',
@@ -51,7 +51,8 @@ def sensitivities(prospect, scenario, iterations, discount_rate, seed, price_see
             else:
                 dist = p.well_cost if variable == 'Well cost' else p.operating_cost
                 dist.low *= factor; dist.base *= factor; dist.high *= factor
-            cases.append(run_simulation(p, [s], iterations, discount_rate, seed, price_seed).expected_npv)
+            npvs, _, _ = simulate_draws(p, s, iterations, discount_rate, seed, price_seed)
+            cases.append(float(np.mean(npvs)))
         values[variable] = tuple(cases)
     result = generate_tornado(base, values)
     for item in result.sensitivities:

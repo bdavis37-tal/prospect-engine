@@ -244,13 +244,15 @@ export function ProspectEditor({
             />
           ),
         )}
-        <NumberField
-          label="Oil fraction (%)"
-          min={0}
-          max={100}
-          value={p.oil_fraction * 100}
-          onChange={(n) => set("oil_fraction", n / 100)}
-        />
+        {p.hydrocarbon_type === "mixed" && (
+          <NumberField
+            label="Oil fraction (%)"
+            min={0}
+            max={100}
+            value={p.oil_fraction * 100}
+            onChange={(n) => set("oil_fraction", n / 100)}
+          />
+        )}
       </div>
       <label className="field">
         <span>Net revenue interest override (%)</span>
@@ -298,11 +300,17 @@ export function ProspectEditor({
         </div>
         <p className="muted">
           Decline rates are fractions per year. Initial production is BOE/day or
-          MCF/day to match resource units. Price decks must cover the full life.
+          MCF/day to match resource units. The model scales the curve to
+          recoverable volume, so changing only the initial rate leaves NPV
+          unchanged. Price decks must cover the full life.
         </p>
       </fieldset>
       <fieldset>
         <legend>Lease and infrastructure</legend>
+        <p className="muted">
+          Depth and distance are descriptive. Include their cost effects in your
+          estimates.
+        </p>
         <div className="form-grid">
           {(
             [
@@ -343,7 +351,9 @@ export function ProspectEditor({
             <NumberField
               key={k}
               label={`${friendly(k)} (%)`}
-              value={(d[k] ?? 0) * 100}
+              value={
+                (d[k] ?? (k === "retained_working_interest" ? 0.5 : 0.6)) * 100
+              }
               min={0}
               max={100}
               onChange={(n) => onDecision({ ...d, [k]: n / 100 })}
@@ -445,51 +455,6 @@ export function PortfolioSettings({
           hint="For each $1 of expected loss, subtract this amount from expected NPV when choosing a portfolio."
         />
       </div>
-      <h3>Required decisions</h3>
-      <p className="muted">
-        These choices constrain the next run. Imported drill/defer mandates
-        remain visible here.
-      </p>
-      {input.prospects.map((p) => (
-        <label className="field" key={p.prospect_id}>
-          <span>{p.name}</span>
-          <select
-            value={
-              c.mandatory_drill?.includes(p.prospect_id)
-                ? "drill"
-                : c.mandatory_defer?.includes(p.prospect_id)
-                  ? "defer"
-                  : (c.fixed_decisions[p.prospect_id] ?? "")
-            }
-            onChange={(e) => {
-              const fixed = { ...c.fixed_decisions };
-              if (e.target.value)
-                fixed[p.prospect_id] = e.target.value as DecisionType;
-              else delete fixed[p.prospect_id];
-              onChange({
-                ...input,
-                constraints: {
-                  ...c,
-                  fixed_decisions: fixed,
-                  mandatory_drill:
-                    c.mandatory_drill?.filter((id) => id !== p.prospect_id) ??
-                    [],
-                  mandatory_defer:
-                    c.mandatory_defer?.filter((id) => id !== p.prospect_id) ??
-                    [],
-                },
-              });
-            }}
-          >
-            <option value="">Optimizer chooses</option>
-            {Object.entries(DECISION_LABELS).map(([k, v]) => (
-              <option key={k} value={k}>
-                {v}
-              </option>
-            ))}
-          </select>
-        </label>
-      ))}
       <h3>Capital constraints</h3>
       <p className="muted">
         Capital limits apply to expected capital. Leaving a field blank removes
@@ -539,7 +504,12 @@ export function PortfolioSettings({
       <fieldset>
         <legend>Minimum basin allocation (% of total budget)</legend>
         <div className="form-grid">
-          {[...new Set(input.prospects.map((p) => p.basin))].map((b) => (
+          {[
+            ...new Set([
+              ...input.prospects.map((p) => p.basin),
+              ...Object.keys(c.min_basin_allocation ?? {}),
+            ]),
+          ].map((b) => (
             <label className="field" key={b}>
               <span>{friendly(b)}</span>
               <input
@@ -564,6 +534,83 @@ export function PortfolioSettings({
           ))}
         </div>
       </fieldset>
+      <details>
+        <summary>
+          Required decisions (
+          {
+            input.prospects.filter((p) => requiredDecision(c, p.prospect_id))
+              .length
+          }
+          )
+        </summary>
+        <p className="muted">
+          These choices constrain the next run, including imported mandates.
+        </p>
+        <div className="form-grid">
+          {input.prospects.map((p) => (
+            <RequiredDecision
+              key={p.prospect_id}
+              input={input}
+              prospect={p}
+              onChange={onChange}
+            />
+          ))}
+        </div>
+      </details>
     </div>
+  );
+}
+
+export function requiredDecision(c: PortfolioInput["constraints"], id: string) {
+  return c.mandatory_drill?.includes(id)
+    ? "drill"
+    : c.mandatory_defer?.includes(id)
+      ? "defer"
+      : (c.fixed_decisions[id] ?? "");
+}
+
+export function RequiredDecision({
+  input,
+  prospect: p,
+  onChange,
+  label,
+}: {
+  input: PortfolioInput;
+  prospect: Prospect;
+  onChange: (value: PortfolioInput) => void;
+  label?: string;
+}) {
+  const c = input.constraints;
+  return (
+    <label className="field">
+      <span>{label ?? p.name}</span>
+      <select
+        value={requiredDecision(c, p.prospect_id)}
+        onChange={(e) => {
+          const fixed = { ...c.fixed_decisions };
+          if (e.target.value)
+            fixed[p.prospect_id] = e.target.value as DecisionType;
+          else delete fixed[p.prospect_id];
+          onChange({
+            ...input,
+            constraints: {
+              ...c,
+              fixed_decisions: fixed,
+              mandatory_drill:
+                c.mandatory_drill?.filter((id) => id !== p.prospect_id) ?? [],
+              mandatory_defer:
+                c.mandatory_defer?.filter((id) => id !== p.prospect_id) ?? [],
+            },
+          });
+        }}
+      >
+        <option value="">Optimizer chooses</option>
+        {Object.entries(DECISION_LABELS).map(([k, v]) => (
+          <option key={k} value={k}>
+            {v}
+          </option>
+        ))}
+      </select>
+    </label>
   );
 }

@@ -232,7 +232,7 @@ Each prospect evaluated under four mutually exclusive decisions:
 
 ### Demo Data Pipeline
 - Pre-computed demos run entirely in browser (no backend required)
-- `generate_demo_data.py` creates `demo_input.json`, `demo_results.json`, `demo_3d_scene.json`
+- `generate_demo_data.py` updates `demo_input.json` and `analysis.json`. The 3D scenes are stored separately.
 - Frontend imports these statically for demo mode
 
 ## Testing Guidelines
@@ -254,7 +254,7 @@ Each prospect evaluated under four mutually exclusive decisions:
 ### Adding a New Prospect Parameter
 1. Update `models.py` Pydantic schema
 2. Modify relevant engine module (e.g., `monte_carlo.py`)
-3. Update frontend TypeScript types in `src/types/portfolio.ts`
+3. Regenerate `frontend/src/types/api.generated.ts` using `python scripts/generate_types.py` from `backend/`
 4. Add input field in appropriate flow step component
 5. Update tests with new parameter
 6. Regenerate demo data if needed
@@ -295,7 +295,7 @@ Each prospect evaluated under four mutually exclusive decisions:
 
 ## Data Files
 
-### Basin Benchmarks (`backend/app/data/basin_benchmarks.json`)
+### Basin Benchmarks (`frontend/src/data/benchmarks.json`)
 Default cost, decline, and productivity parameters by basin (Permian, GOM, etc.)
 
 ### Infrastructure (`backend/app/data/infrastructure.json`)
